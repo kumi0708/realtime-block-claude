@@ -1,0 +1,857 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>逆プロジェクションマッピング</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #111; color: #eee; font-family: monospace; overflow: hidden; height: 100vh; }
+
+#app {
+  display: grid;
+  grid-template-rows: 44px 1fr 120px;
+  height: 100vh;
+  gap: 3px;
+  padding: 3px;
+}
+
+#header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  background: #1e1e1e;
+  border-radius: 4px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+#canvases {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+}
+
+.cv-wrap {
+  position: relative;
+  background: #000;
+  border-radius: 4px;
+  overflow: hidden;
+  cursor: crosshair;
+}
+
+.cv-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.cv-label {
+  position: absolute;
+  top: 6px; left: 6px;
+  background: rgba(0,0,0,0.75);
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 11px;
+  pointer-events: none;
+  z-index: 10;
+}
+
+#controls {
+  background: #1e1e1e;
+  border-radius: 4px;
+  padding: 8px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  overflow: auto;
+}
+
+.cg { display: flex; flex-direction: column; gap: 3px; }
+.cg > span { font-size: 10px; color: #888; white-space: nowrap; }
+.cr { display: flex; align-items: center; gap: 5px; }
+input[type=range] { width: 90px; accent-color: #4af; }
+.vl { min-width: 26px; text-align: right; font-size: 11px; color: #ccc; }
+
+button {
+  padding: 4px 10px;
+  background: #333;
+  border: 1px solid #555;
+  color: #ddd;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+}
+button:hover { background: #444; }
+button.ok { background: #1a5a2a; border-color: #3a8; }
+button.ok:hover { background: #2a7a3a; }
+button.warn { background: #5a1a1a; border-color: #a33; }
+button.warn:hover { background: #7a2a2a; }
+
+#phase {
+  padding: 3px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: bold;
+  white-space: nowrap;
+}
+.ph-init { background: #555; }
+.ph-cal  { background: #a63; }
+.ph-run  { background: #1a6a2a; }
+
+#status { font-size: 11px; color: #aaa; max-width: 400px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#fps { font-size: 10px; color: #666; margin-left: auto; white-space: nowrap; }
+
+.divider { width: 1px; height: 30px; background: #444; flex-shrink: 0; }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- ヘッダー -->
+  <div id="header">
+    <span id="phase" class="ph-init">初期化中</span>
+    <span id="status">読み込み中...</span>
+    <div class="divider"></div>
+    <button id="btn-cal" class="ok">キャリブレーション開始</button>
+    <button id="btn-reset">リセット</button>
+    <button id="btn-simple" class="ok">スキップ（単純モード）</button>
+    <div class="divider"></div>
+    <button id="btn-spawn">ボール追加</button>
+    <button id="btn-clear" class="warn">クリア</button>
+    <span id="fps">-- fps | balls: 0</span>
+  </div>
+
+  <!-- キャンバス -->
+  <div id="canvases">
+    <div class="cv-wrap">
+      <canvas id="cam-canvas" width="640" height="480"></canvas>
+      <div class="cv-label">カメラ映像（デバッグ）— ここをクリックしてキャリブレーション</div>
+    </div>
+    <div class="cv-wrap">
+      <canvas id="proj-canvas" width="800" height="600"></canvas>
+      <div class="cv-label">プロジェクター出力 — クリックでボール生成</div>
+    </div>
+  </div>
+
+  <!-- コントロール -->
+  <div id="controls">
+    <!-- HSV H -->
+    <div class="cg">
+      <span>色相 H（min / max）</span>
+      <div class="cr">
+        <input type="range" id="h-min" min="0" max="179" value="35">
+        <span class="vl" id="h-min-v">35</span>
+        <input type="range" id="h-max" min="0" max="179" value="85">
+        <span class="vl" id="h-max-v">85</span>
+      </div>
+    </div>
+    <!-- HSV S -->
+    <div class="cg">
+      <span>彩度 S（min / max）</span>
+      <div class="cr">
+        <input type="range" id="s-min" min="0" max="255" value="80">
+        <span class="vl" id="s-min-v">80</span>
+        <input type="range" id="s-max" min="0" max="255" value="255">
+        <span class="vl" id="s-max-v">255</span>
+      </div>
+    </div>
+    <!-- HSV V -->
+    <div class="cg">
+      <span>明度 V（min / max）</span>
+      <div class="cr">
+        <input type="range" id="v-min" min="0" max="255" value="60">
+        <span class="vl" id="v-min-v">60</span>
+        <input type="range" id="v-max" min="0" max="255" value="255">
+        <span class="vl" id="v-max-v">255</span>
+      </div>
+    </div>
+    <div class="divider"></div>
+    <!-- Offset -->
+    <div class="cg">
+      <span>オフセット X</span>
+      <div class="cr">
+        <input type="range" id="off-x" min="-150" max="150" value="0">
+        <span class="vl" id="off-x-v">0</span>
+      </div>
+    </div>
+    <div class="cg">
+      <span>オフセット Y</span>
+      <div class="cr">
+        <input type="range" id="off-y" min="-150" max="150" value="0">
+        <span class="vl" id="off-y-v">0</span>
+      </div>
+    </div>
+    <div class="divider"></div>
+    <!-- Min area -->
+    <div class="cg">
+      <span>最小面積 (px²)</span>
+      <div class="cr">
+        <input type="range" id="min-area" min="100" max="30000" value="1500" step="100">
+        <span class="vl" id="min-area-v">1500</span>
+      </div>
+    </div>
+    <!-- Restitution -->
+    <div class="cg">
+      <span>反発係数</span>
+      <div class="cr">
+        <input type="range" id="restitution" min="0" max="100" value="70">
+        <span class="vl" id="restitution-v">0.7</span>
+      </div>
+    </div>
+    <!-- Gravity -->
+    <div class="cg">
+      <span>重力</span>
+      <div class="cr">
+        <input type="range" id="gravity" min="0" max="30" value="10">
+        <span class="vl" id="gravity-v">1.0</span>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+
+<script>
+// ─────────────────────────────────────────────
+// Constants
+// ─────────────────────────────────────────────
+const PROJ_W = 800, PROJ_H = 600;
+const CAL_MARGIN = 50;
+const BALL_R = 10;
+const MAX_BALLS = 60;
+
+// キャリブレーション: プロジェクター上の4基準点（TL TR BR BL）
+const CAL_DST = [
+  { x: CAL_MARGIN,          y: CAL_MARGIN },
+  { x: PROJ_W - CAL_MARGIN, y: CAL_MARGIN },
+  { x: PROJ_W - CAL_MARGIN, y: PROJ_H - CAL_MARGIN },
+  { x: CAL_MARGIN,          y: PROJ_H - CAL_MARGIN },
+];
+
+// ─────────────────────────────────────────────
+// State
+// ─────────────────────────────────────────────
+const S = {
+  phase: 'loading',   // loading | ready | calibrating | running | simple
+  cvReady: false,
+  calSrc: [],         // camera-space click points (4点)
+  H: null,            // OpenCV Mat 3x3 homography (camera→projector)
+  offset: { x: 0, y: 0 },
+  hsv: { hMin: 35, hMax: 85, sMin: 80, sMax: 255, vMin: 60, vMax: 255 },
+  minArea: 1500,
+  restitution: 0.7,
+  demoBodies: [],   // manually added demo obstacles (not cleared by CV update)
+  staticBodies: [],
+  balls: [],
+};
+
+// ─────────────────────────────────────────────
+// DOM refs
+// ─────────────────────────────────────────────
+const $phase  = document.getElementById('phase');
+const $status = document.getElementById('status');
+const $fps    = document.getElementById('fps');
+
+const camCanvas  = document.getElementById('cam-canvas');
+const camCtx     = camCanvas.getContext('2d', { willReadFrequently: true });
+const projCanvas = document.getElementById('proj-canvas');
+const projCtx    = projCanvas.getContext('2d');
+
+// hidden canvas for CV reads
+const hiddenCv = document.createElement('canvas');
+hiddenCv.width = 640; hiddenCv.height = 480;
+const hiddenCtx = hiddenCv.getContext('2d', { willReadFrequently: true });
+
+const video = Object.assign(document.createElement('video'), {
+  autoplay: true, playsInline: true, muted: true,
+});
+
+// ─────────────────────────────────────────────
+// Matter.js setup
+// ─────────────────────────────────────────────
+const { Engine, World, Bodies, Body, Runner, Events } = Matter;
+const engine = Engine.create({ gravity: { y: 1 } });
+const world  = engine.world;
+
+const WALLS = [
+  Bodies.rectangle(PROJ_W / 2, PROJ_H + 25, PROJ_W + 200, 50, { isStatic: true, label: 'wall' }),
+  Bodies.rectangle(-25,          PROJ_H / 2, 50, PROJ_H + 200, { isStatic: true, label: 'wall' }),
+  Bodies.rectangle(PROJ_W + 25, PROJ_H / 2, 50, PROJ_H + 200, { isStatic: true, label: 'wall' }),
+  Bodies.rectangle(PROJ_W / 2, -25, PROJ_W + 200, 50, { isStatic: true, label: 'wall' }),
+];
+World.add(world, WALLS);
+
+const runner = Runner.create();
+Runner.run(runner, engine);
+
+// ─────────────────────────────────────────────
+// Camera
+// ─────────────────────────────────────────────
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'environment' }
+    });
+    video.srcObject = stream;
+    await new Promise(r => video.addEventListener('loadedmetadata', r, { once: true }));
+    await video.play();
+    setStatus('カメラ準備完了。「キャリブレーション開始」か「スキップ」を押してください。');
+    setPhase('ready');
+  } catch (e) {
+    setStatus('カメラエラー: ' + e.message + ' — カメラなしでも実行できます（デモモード）');
+    setPhase('ready');
+  }
+}
+
+// ─────────────────────────────────────────────
+// HSV color detection
+// ─────────────────────────────────────────────
+function detectContours() {
+  if (!S.cvReady) return [];
+  if (video.readyState < 2) return [];
+
+  hiddenCtx.drawImage(video, 0, 0, 640, 480);
+
+  let src, hsv, mask, k, contours, hier;
+  try {
+    src  = cv.imread(hiddenCv);
+    hsv  = new cv.Mat();
+    mask = new cv.Mat();
+
+    cv.cvtColor(src, hsv, cv.COLOR_RGBA2RGB);
+    cv.cvtColor(hsv, hsv, cv.COLOR_RGB2HSV);
+
+    const { hMin, hMax, sMin, sMax, vMin, vMax } = S.hsv;
+    const lo = new cv.Mat(hsv.rows, hsv.cols, hsv.type(), [hMin, sMin, vMin, 0]);
+    const hi = new cv.Mat(hsv.rows, hsv.cols, hsv.type(), [hMax, sMax, vMax, 255]);
+    cv.inRange(hsv, lo, hi, mask);
+    lo.delete(); hi.delete();
+
+    // モルフォロジーでノイズ除去
+    k = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(7, 7));
+    cv.morphologyEx(mask, mask, cv.MORPH_CLOSE, k);
+    cv.morphologyEx(mask, mask, cv.MORPH_OPEN, k);
+
+    contours = new cv.MatVector();
+    hier = new cv.Mat();
+    cv.findContours(mask, contours, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+    const results = [];
+    for (let i = 0; i < contours.size(); i++) {
+      const c = contours.get(i);
+      const area = cv.contourArea(c);
+
+      if (area < S.minArea) { c.delete(); continue; }
+
+      // 凸包を取得（Matter.jsは凸ポリゴン推奨）
+      const hull = new cv.Mat();
+      cv.convexHull(c, hull, false, true);
+
+      const pts = [];
+      for (let j = 0; j < hull.rows; j++) {
+        pts.push({ x: hull.data32S[j * 2], y: hull.data32S[j * 2 + 1] });
+      }
+
+      // 重心
+      const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+      const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+
+      if (pts.length >= 3) results.push({ pts, cx, cy, area });
+
+      hull.delete();
+      c.delete();
+    }
+
+    // デバッグ描画（camCanvas）
+    camCtx.drawImage(video, 0, 0, 640, 480);
+
+    // マスクを半透明緑でオーバーレイ
+    const maskRGB = new cv.Mat();
+    cv.cvtColor(mask, maskRGB, cv.COLOR_GRAY2RGBA);
+    const imgData = new ImageData(
+      new Uint8ClampedArray(maskRGB.data), 640, 480
+    );
+    maskRGB.delete();
+
+    // 緑チャンネルだけ残す簡易オーバーレイ
+    const tmpC = document.createElement('canvas');
+    tmpC.width = 640; tmpC.height = 480;
+    const tmpX = tmpC.getContext('2d');
+    tmpX.putImageData(imgData, 0, 0);
+    camCtx.save();
+    camCtx.globalCompositeOperation = 'source-over';
+    camCtx.globalAlpha = 0.25;
+    camCtx.fillStyle = '#00ff00';
+    camCtx.globalCompositeOperation = 'multiply';
+    // シンプルに: 検出結果の輪郭を緑で描く
+    camCtx.restore();
+
+    // 輪郭を描画
+    camCtx.lineWidth = 2;
+    results.forEach(({ pts, cx, cy, area }) => {
+      camCtx.strokeStyle = '#0f0';
+      camCtx.fillStyle = 'rgba(0,255,0,0.1)';
+      camCtx.beginPath();
+      camCtx.moveTo(pts[0].x, pts[0].y);
+      pts.slice(1).forEach(p => camCtx.lineTo(p.x, p.y));
+      camCtx.closePath();
+      camCtx.fill();
+      camCtx.stroke();
+
+      // 重心マーク
+      camCtx.fillStyle = '#ff0';
+      camCtx.fillRect(cx - 3, cy - 3, 6, 6);
+
+      // 面積表示
+      camCtx.fillStyle = '#0ff';
+      camCtx.font = '11px monospace';
+      camCtx.fillText(`${Math.round(area)}px²`, cx + 6, cy);
+    });
+
+    return results;
+  } catch (e) {
+    console.error('detectContours error:', e);
+    return [];
+  } finally {
+    src?.delete(); hsv?.delete(); mask?.delete();
+    k?.delete(); contours?.delete(); hier?.delete();
+  }
+}
+
+// ─────────────────────────────────────────────
+// Homography
+// ─────────────────────────────────────────────
+function computeHomography() {
+  if (S.calSrc.length !== 4) return false;
+  try {
+    const srcMat = cv.matFromArray(4, 1, cv.CV_32FC2,
+      S.calSrc.flatMap(p => [p.x, p.y]));
+    const dstMat = cv.matFromArray(4, 1, cv.CV_32FC2,
+      CAL_DST.flatMap(p => [p.x, p.y]));
+
+    if (S.H) S.H.delete();
+    S.H = cv.findHomography(srcMat, dstMat, 0);
+
+    srcMat.delete(); dstMat.delete();
+    return true;
+  } catch (e) {
+    console.error('findHomography error:', e);
+    return false;
+  }
+}
+
+function transformPoints(pts) {
+  if (!S.H) {
+    // ホモグラフィなし: スケールのみ
+    return pts.map(p => ({
+      x: (p.x / 640) * PROJ_W + S.offset.x,
+      y: (p.y / 480) * PROJ_H + S.offset.y,
+    }));
+  }
+
+  try {
+    const flat = pts.flatMap(p => [p.x, p.y]);
+    const src = cv.matFromArray(pts.length, 1, cv.CV_32FC2, flat);
+    const dst = new cv.Mat();
+    cv.perspectiveTransform(src, dst, S.H);
+
+    const result = [];
+    for (let i = 0; i < pts.length; i++) {
+      result.push({
+        x: dst.data32F[i * 2]     + S.offset.x,
+        y: dst.data32F[i * 2 + 1] + S.offset.y,
+      });
+    }
+    src.delete(); dst.delete();
+    return result;
+  } catch (e) {
+    return pts.map(p => ({
+      x: (p.x / 640) * PROJ_W + S.offset.x,
+      y: (p.y / 480) * PROJ_H + S.offset.y,
+    }));
+  }
+}
+
+// ─────────────────────────────────────────────
+// Collision bodies update
+// ─────────────────────────────────────────────
+function updateStaticBodies(groups) {
+  // 古いボディを削除
+  S.staticBodies.forEach(b => World.remove(world, b));
+  S.staticBodies = [];
+
+  groups.forEach(({ pts }) => {
+    const projected = transformPoints(pts);
+    if (projected.length < 3) return;
+
+    const cx = projected.reduce((s, p) => s + p.x, 0) / projected.length;
+    const cy = projected.reduce((s, p) => s + p.y, 0) / projected.length;
+
+    try {
+      // Body.create with vertices — works without poly-decomp for convex hulls
+      const body = Body.create({
+        isStatic: true,
+        friction: 0.3,
+        restitution: 0.2,
+        label: 'detected',
+        vertices: projected,
+        position: { x: cx, y: cy },
+      });
+      Body.setVertices(body, projected);
+      Body.setPosition(body, { x: cx, y: cy });
+      World.add(world, body);
+      S.staticBodies.push(body);
+    } catch (e) {
+      // 縮退ポリゴンはスキップ
+      console.warn('body create failed:', e.message);
+    }
+  });
+}
+
+// ─────────────────────────────────────────────
+// Ball spawn
+// ─────────────────────────────────────────────
+function spawnBall(x, y) {
+  if (S.balls.length >= MAX_BALLS) {
+    const old = S.balls.shift();
+    World.remove(world, old);
+  }
+  const ball = Bodies.circle(
+    x ?? (80 + Math.random() * (PROJ_W - 160)),
+    y ?? 20,
+    BALL_R,
+    { restitution: S.restitution, friction: 0.05, density: 0.003 }
+  );
+  World.add(world, ball);
+  S.balls.push(ball);
+}
+
+function spawnN(n = 8) {
+  for (let i = 0; i < n; i++) {
+    setTimeout(() => spawnBall(), i * 60);
+  }
+}
+
+// ─────────────────────────────────────────────
+// Rendering — projector canvas
+// ─────────────────────────────────────────────
+function renderProj() {
+  projCtx.clearRect(0, 0, PROJ_W, PROJ_H);
+  projCtx.fillStyle = '#000';
+  projCtx.fillRect(0, 0, PROJ_W, PROJ_H);
+
+  // キャリブレーション中: 基準点を表示
+  if (S.phase === 'calibrating') {
+    const labels = ['①TL', '②TR', '③BR', '④BL'];
+    CAL_DST.forEach((p, i) => {
+      projCtx.beginPath();
+      projCtx.arc(p.x, p.y, 10, 0, Math.PI * 2);
+      projCtx.fillStyle = S.calSrc.length > i ? '#f80' : '#fff';
+      projCtx.fill();
+      projCtx.fillStyle = '#ff0';
+      projCtx.font = 'bold 13px monospace';
+      projCtx.fillText(labels[i], p.x + 14, p.y + 5);
+    });
+    projCtx.fillStyle = 'rgba(255,255,0,0.7)';
+    projCtx.font = '14px monospace';
+    projCtx.fillText(
+      `カメラ映像の対応する点をクリック (${S.calSrc.length}/4)`,
+      20, PROJ_H - 20
+    );
+  }
+
+  // 検出物体（静的ボディ）
+  Matter.Composite.allBodies(world).forEach(b => {
+    if (!b.isStatic || b.label === 'wall') return;
+    projCtx.beginPath();
+    const v = b.vertices;
+    projCtx.moveTo(v[0].x, v[0].y);
+    for (let i = 1; i < v.length; i++) projCtx.lineTo(v[i].x, v[i].y);
+    projCtx.closePath();
+    projCtx.fillStyle   = 'rgba(100,200,255,0.12)';
+    projCtx.strokeStyle = '#4af';
+    projCtx.lineWidth = 2;
+    projCtx.fill();
+    projCtx.stroke();
+  });
+
+  // ボール
+  S.balls.forEach(ball => {
+    const { x, y } = ball.position;
+    const { x: vx, y: vy } = ball.velocity;
+    const speed = Math.sqrt(vx * vx + vy * vy);
+    const hue = Math.max(0, 200 - speed * 8);
+
+    projCtx.beginPath();
+    projCtx.arc(x, y, BALL_R, 0, Math.PI * 2);
+
+    const grad = projCtx.createRadialGradient(x - 3, y - 3, 1, x, y, BALL_R);
+    grad.addColorStop(0, `hsl(${hue}, 100%, 85%)`);
+    grad.addColorStop(1, `hsl(${hue}, 100%, 45%)`);
+    projCtx.fillStyle = grad;
+    projCtx.shadowColor = `hsl(${hue}, 100%, 65%)`;
+    projCtx.shadowBlur = 10;
+    projCtx.fill();
+    projCtx.shadowBlur = 0;
+  });
+}
+
+// ─────────────────────────────────────────────
+// Calibration overlay on cam canvas
+// ─────────────────────────────────────────────
+function drawCalibrationOverlay() {
+  if (S.phase !== 'calibrating') return;
+
+  const labels = ['①TL', '②TR', '③BR', '④BL'];
+  S.calSrc.forEach((p, i) => {
+    camCtx.beginPath();
+    camCtx.arc(p.x, p.y, 9, 0, Math.PI * 2);
+    camCtx.fillStyle = '#f80';
+    camCtx.fill();
+    camCtx.strokeStyle = '#fff';
+    camCtx.lineWidth = 2;
+    camCtx.stroke();
+    camCtx.fillStyle = '#fff';
+    camCtx.font = 'bold 12px monospace';
+    camCtx.fillText(labels[i], p.x + 12, p.y + 4);
+  });
+
+  const next = S.calSrc.length;
+  if (next < 4) {
+    camCtx.fillStyle = 'rgba(0,0,0,0.65)';
+    camCtx.fillRect(0, 0, 640, 28);
+    camCtx.fillStyle = '#ff0';
+    camCtx.font = '13px monospace';
+    camCtx.fillText(
+      `点 ${next + 1}/4 をクリック: プロジェクターの ${labels[next]} の白丸`,
+      6, 19
+    );
+  }
+}
+
+// ─────────────────────────────────────────────
+// Main loop
+// ─────────────────────────────────────────────
+let lastFpsTime = performance.now(), frameN = 0;
+
+function loop() {
+  frameN++;
+  const now = performance.now();
+  if (now - lastFpsTime >= 1000) {
+    const fps = Math.round(frameN * 1000 / (now - lastFpsTime));
+    $fps.textContent = `${fps} fps | balls: ${S.balls.length}`;
+    frameN = 0;
+    lastFpsTime = now;
+  }
+
+  if (S.phase === 'running') {
+    // running = camera + CV active: update collision bodies every frame
+    const groups = detectContours();
+    updateStaticBodies(groups);
+  } else if (S.phase === 'simple') {
+    // simple = no CV: just draw camera if available, don't overwrite static bodies
+    if (video.readyState >= 2) camCtx.drawImage(video, 0, 0, 640, 480);
+  } else if (S.phase === 'calibrating') {
+    if (video.readyState >= 2) camCtx.drawImage(video, 0, 0, 640, 480);
+    drawCalibrationOverlay();
+  } else {
+    if (video.readyState >= 2) camCtx.drawImage(video, 0, 0, 640, 480);
+  }
+
+  renderProj();
+  requestAnimationFrame(loop);
+}
+
+// ─────────────────────────────────────────────
+// UI helpers
+// ─────────────────────────────────────────────
+function setPhase(ph) {
+  S.phase = ph;
+  const map = {
+    loading: ['loading…',    'ph-init'],
+    ready:   ['準備完了',     'ph-init'],
+    calibrating: ['キャリブレーション中', 'ph-cal'],
+    running: ['実行中',       'ph-run'],
+    simple:  ['実行中（単純）', 'ph-run'],
+  };
+  const [label, cls] = map[ph] || [ph, 'ph-init'];
+  $phase.textContent = label;
+  $phase.className = cls;
+}
+
+function setStatus(msg) {
+  $status.textContent = msg;
+}
+
+function slider(id, cb) {
+  const el = document.getElementById(id);
+  const vl = document.getElementById(id + '-v');
+  el.addEventListener('input', () => { vl.textContent = el.value; cb(+el.value); });
+}
+
+// ─────────────────────────────────────────────
+// Control bindings
+// ─────────────────────────────────────────────
+slider('h-min', v => S.hsv.hMin = v);
+slider('h-max', v => S.hsv.hMax = v);
+slider('s-min', v => S.hsv.sMin = v);
+slider('s-max', v => S.hsv.sMax = v);
+slider('v-min', v => S.hsv.vMin = v);
+slider('v-max', v => S.hsv.vMax = v);
+slider('off-x', v => S.offset.x = v);
+slider('off-y', v => S.offset.y = v);
+slider('min-area', v => S.minArea = v);
+slider('restitution', v => {
+  S.restitution = v / 100;
+  document.getElementById('restitution-v').textContent = S.restitution.toFixed(2);
+});
+slider('gravity', v => {
+  engine.gravity.y = v / 10;
+  document.getElementById('gravity-v').textContent = (v / 10).toFixed(1);
+});
+
+// キャリブレーション開始
+document.getElementById('btn-cal').addEventListener('click', () => {
+  if (!S.cvReady) return setStatus('OpenCV未初期化です。少し待ってください。');
+  S.calSrc = [];
+  setPhase('calibrating');
+  setStatus('プロジェクター右の「プロジェクター出力」に白丸が4つ表示されます。カメラ映像左でその位置を順にクリックしてください。');
+});
+
+// リセット
+document.getElementById('btn-reset').addEventListener('click', () => {
+  S.calSrc = [];
+  if (S.H) { S.H.delete(); S.H = null; }
+  setPhase('ready');
+  setStatus('リセットしました。');
+});
+
+// スキップ（単純スケールのみ）
+document.getElementById('btn-simple').addEventListener('click', () => {
+  S.H = null;
+  setPhase('simple');
+  setStatus('単純モード（640→800px スケール変換のみ）で実行中。物理オブジェクトを配置してください。');
+  spawnN(8);
+});
+
+// ボール追加
+document.getElementById('btn-spawn').addEventListener('click', () => spawnN(5));
+
+// ボールクリア
+document.getElementById('btn-clear').addEventListener('click', () => {
+  S.balls.forEach(b => World.remove(world, b));
+  S.balls = [];
+});
+
+// カメラキャンバスのクリック（キャリブレーション点収集）
+camCanvas.addEventListener('click', e => {
+  if (S.phase !== 'calibrating') return;
+
+  const rect = camCanvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left) * (640 / rect.width);
+  const y = (e.clientY - rect.top)  * (480 / rect.height);
+
+  if (S.calSrc.length >= 4) return;
+  S.calSrc.push({ x, y });
+
+  if (S.calSrc.length === 4) {
+    if (computeHomography()) {
+      setPhase('running');
+      setStatus('キャリブレーション完了。物理シミュレーション実行中。プロジェクター側をクリックしてボール生成。');
+      spawnN(6);
+    } else {
+      setStatus('ホモグラフィ計算失敗。やり直してください。');
+      S.calSrc = [];
+    }
+  } else {
+    setStatus(`${S.calSrc.length}/4 クリック済み — 次の点をクリック`);
+  }
+});
+
+// プロジェクターキャンバスのクリックでボール生成
+projCanvas.addEventListener('click', e => {
+  if (S.phase !== 'running' && S.phase !== 'simple') return;
+  const rect = projCanvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left) * (PROJ_W / rect.width);
+  const y = (e.clientY - rect.top)  * (PROJ_H / rect.height);
+  spawnBall(x, 20);
+});
+
+// ─────────────────────────────────────────────
+// デモ用: カメラなしでもテストできる矩形を手動追加
+// ─────────────────────────────────────────────
+function addDemoObject(x, y, w, h) {
+  const box = Bodies.rectangle(x, y, w, h, {
+    isStatic: true, friction: 0.3, restitution: 0.4, label: 'demo',
+    angle: (Math.random() - 0.5) * 0.4,
+  });
+  World.add(world, box);
+  S.demoBodies.push(box);  // separate from CV-managed staticBodies
+}
+
+// 「デモ追加」ボタン
+const demoBtn = document.createElement('button');
+demoBtn.textContent = 'デモ障害物追加';
+demoBtn.className = 'ok';
+demoBtn.addEventListener('click', () => {
+  if (S.phase !== 'running' && S.phase !== 'simple') {
+    S.H = null;
+    setPhase('simple');
+  }
+  addDemoObject(150 + Math.random() * 500, 150 + Math.random() * 150, 100 + Math.random() * 150, 18 + Math.random() * 20);
+  addDemoObject(150 + Math.random() * 500, 330 + Math.random() * 130, 80 + Math.random() * 120, 18);
+  spawnN(6);
+});
+document.getElementById('controls').appendChild(demoBtn);
+
+// 「デモクリア」ボタン
+const demoClearBtn = document.createElement('button');
+demoClearBtn.textContent = 'デモ障害物クリア';
+demoClearBtn.className = 'warn';
+demoClearBtn.addEventListener('click', () => {
+  S.demoBodies.forEach(b => World.remove(world, b));
+  S.demoBodies = [];
+});
+document.getElementById('controls').appendChild(demoClearBtn);
+
+// ─────────────────────────────────────────────
+// OpenCV 初期化
+// ─────────────────────────────────────────────
+function onCvReady() {
+  if (S.cvReady) return;
+  S.cvReady = true;
+  console.log('OpenCV.js ready, build:', cv.getBuildInformation().split('\n')[0]);
+  setStatus('OpenCV準備完了。カメラを起動中...');
+}
+
+// カメラ＋ループは OpenCV と独立して起動
+// （OpenCV ロード前でもデモ／単純モードは動く）
+startCamera().then(() => loop());
+
+// OpenCV の初期化を 200ms ごとにポーリング
+// Module.onRuntimeInitialized は async ロードとの競合が起きやすいため polling で補完
+(function pollCv() {
+  try {
+    if (typeof cv !== 'undefined' && cv.Mat && cv.getBuildInformation) {
+      onCvReady();
+    } else {
+      setTimeout(pollCv, 200);
+    }
+  } catch (e) {
+    setTimeout(pollCv, 200);
+  }
+})();
+</script>
+
+<!-- OpenCV.js を最後に async 読み込み -->
+<script async src="https://docs.opencv.org/4.8.0/opencv.js"
+  onload="if(typeof cv!=='undefined'&&cv.getBuildInformation)onCvReady()"></script>
+
+</body>
+</html>
